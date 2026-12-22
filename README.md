@@ -19,9 +19,9 @@ A Blender add-on that generates hilly terrain with a race-track loop, then keeps
 
 ## Installation
 
-1. Download `road_generator.py`.
+1. Download `race_track_generator.py`.
 2. In Blender, open **Edit > Preferences > Add-ons > Install** (in Blender 4.2+, use **Install from Disk**).
-3. Select `road_generator.py` and enable **Race Track & Road Generator**.
+3. Select `race_track_generator.py` and enable **Race Track Generator**.
 
 The panel appears in the 3D viewport sidebar (press `N`) under the **Road** tab.
 
