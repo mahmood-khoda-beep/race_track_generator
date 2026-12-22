@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -342,11 +342,10 @@ _STATE = {}   # cached terrain grid info
 
 
 def _grid_info(terrain):
+    """Read the grid from the mesh every time, so edits such as Apply Scale are kept.
+    Only the last vertex-group weights are cached."""
     mesh = terrain.data
     nv = len(mesh.vertices)
-    info = _STATE.get(terrain.name)
-    if info and info["nv"] == nv:
-        return info
 
     co = np.empty(nv * 3, dtype=np.float32)
     mesh.vertices.foreach_get("co", co)
@@ -356,14 +355,18 @@ def _grid_info(terrain):
     if n * n != nv:
         raise RuntimeError("Terrain is not a square grid")
     x0, y0 = float(co[:, 0].min()), float(co[:, 1].min())
-    step = (float(co[:, 0].max()) - x0) / (n - 1)
-    ix = np.rint((co[:, 0] - x0) / step).astype(np.intp)
-    iy = np.rint((co[:, 1] - y0) / step).astype(np.intp)
+    # X and Y spacing differ after a non-uniform scale has been applied.
+    step_x = (float(co[:, 0].max()) - x0) / (n - 1)
+    step_y = (float(co[:, 1].max()) - y0) / (n - 1)
+    ix = np.rint((co[:, 0] - x0) / step_x).astype(np.intp)
+    iy = np.rint((co[:, 1] - y0) / step_y).astype(np.intp)
 
+    old = _STATE.get(terrain.name)
     info = {
-        "nv": nv, "N": n, "step": step, "x0": x0, "y0": y0,
-        "gx": x0 + np.arange(n) * step, "gy": y0 + np.arange(n) * step,
-        "ix": ix, "iy": iy, "co": co, "w_prev": None,
+        "nv": nv, "N": n, "step_x": step_x, "step_y": step_y, "x0": x0, "y0": y0,
+        "gx": x0 + np.arange(n) * step_x, "gy": y0 + np.arange(n) * step_y,
+        "ix": ix, "iy": iy, "co": co,
+        "w_prev": old["w_prev"] if old and old["nv"] == nv else None,
     }
     _STATE[terrain.name] = info
     return info
@@ -381,7 +384,8 @@ def update_terrain(terrain, roads, s):
     flat_radius = s.track_width / 2.0 + s.base_shoulder
     blend = max(1e-3, s.base_blend)
     reach = flat_radius + blend
-    size, step, x0, y0 = info["N"], info["step"], info["x0"], info["y0"]
+    size, x0, y0 = info["N"], info["x0"], info["y0"]
+    step_x, step_y = info["step_x"], info["step_y"]
     gx, gy = info["gx"], info["gy"]
 
     best_d = np.full((size, size), np.inf)
@@ -393,10 +397,10 @@ def update_terrain(terrain, roads, s):
             k2 = (k + 1) % n
             ax, ay, az = xs[k], ys[k], gz[k]
             bx, by, bz = xs[k2], ys[k2], gz[k2]
-            i0 = max(0, int((min(ax, bx) - reach - x0) // step))
-            i1 = min(size, int((max(ax, bx) + reach - x0) // step) + 2)
-            j0 = max(0, int((min(ay, by) - reach - y0) // step))
-            j1 = min(size, int((max(ay, by) + reach - y0) // step) + 2)
+            i0 = max(0, int((min(ax, bx) - reach - x0) // step_x))
+            i1 = min(size, int((max(ax, bx) + reach - x0) // step_x) + 2)
+            j0 = max(0, int((min(ay, by) - reach - y0) // step_y))
+            j1 = min(size, int((max(ay, by) + reach - y0) // step_y) + 2)
             if i0 >= i1 or j0 >= j1:
                 continue
 
