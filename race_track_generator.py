@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 3, 0),
+    "version": (1, 3, 1),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -36,6 +36,11 @@ APPLY SETTINGS
   height and Noise scale to the existing scene without regenerating it, so your road
   curves are kept (and keep their heights). Track Shape, Margin and Resolution still
   need "Generate Track & Terrain".
+
+ROAD SIZE
+  Each road's Extrude and Bevel Depth (Curve properties) may be edited by hand; the
+  terrain follows them. Changing Width or Thickness in the panel overwrites them on
+  all roads.
 
 POINT SPACING
   "Resample" buttons rebuild the Bezier splines of roads with evenly spaced points.
@@ -76,6 +81,19 @@ def _schedule_update():
         bpy.app.timers.register(_live_timer, first_interval=cfg().update_delay)
 
 
+_RESIZE = set()  # "width" / "thickness" changed in the panel but not applied yet
+
+
+def _width_changed(self, context):
+    _RESIZE.add("width")
+    _setting_changed(self, context)
+
+
+def _thickness_changed(self, context):
+    _RESIZE.add("thickness")
+    _setting_changed(self, context)
+
+
 def _setting_changed(self, context):
     if self.live_update and bpy.data.objects.get(TERRAIN_NAME):
         _LIVE["apply"] = True
@@ -96,9 +114,9 @@ class RoadGenSettings(bpy.types.PropertyGroup):
 
     # Road
     track_width: FloatProperty(name="Width", description="Road width", default=12.0, min=1.0, unit="LENGTH",
-        update=_setting_changed)
+        update=_width_changed)
     track_thickness: FloatProperty(name="Thickness", default=0.4, min=0.01, unit="LENGTH",
-        update=_setting_changed)
+        update=_thickness_changed)
     track_lift: FloatProperty(name="Lift", description="Road surface height above flattened ground",
                               default=0.15, min=0.0, unit="LENGTH",
         update=_setting_changed)
@@ -259,6 +277,12 @@ def set_road_size(curve, s):
     curve.extrude = max(0.0, s.track_width / 2.0 - depth)
 
 
+def road_half_width(road, s):
+    """Half width of the curve's own Extrude + Bevel Depth (the panel Width if it has neither)."""
+    half = road.data.extrude + road.data.bevel_depth
+    return half if half > 0.0 else s.track_width / 2.0
+
+
 def ensure_road_setup(road, s):
     """Turn a plain curve into a road. Curves with their own bevel/extrude are left alone."""
     curve = road.data
@@ -402,11 +426,13 @@ def update_terrain(terrain, roads, s):
 
     polylines = []
     for road in roads:
-        polylines.extend(sample_road(road, to_terrain @ road.matrix_world, s))
+        mat = to_terrain @ road.matrix_world
+        # Object scale widens the road too (e.g. after applying the terrain's scale).
+        scale = (mat.col[0].xyz.length + mat.col[1].xyz.length) / 2.0
+        flat_radius = road_half_width(road, s) * scale + s.base_shoulder
+        polylines.extend((flat_radius, line) for line in sample_road(road, mat, s))
 
-    flat_radius = s.track_width / 2.0 + s.base_shoulder
     blend = max(1e-3, s.base_blend)
-    reach = flat_radius + blend
     size, x0, y0 = info["N"], info["x0"], info["y0"]
     step_x, step_y = info["step_x"], info["step_y"]
     gx, gy = info["gx"], info["gy"]
@@ -414,7 +440,9 @@ def update_terrain(terrain, roads, s):
     best_d = np.full((size, size), np.inf)
     best_z = np.zeros((size, size))
 
-    for xs, ys, gz, cyclic in polylines:
+    # best_d is the distance beyond a road's flat area, so wide and narrow roads mix.
+    for flat_radius, (xs, ys, gz, cyclic) in polylines:
+        reach = flat_radius + blend
         n = len(xs)
         for k in range(n if cyclic else n - 1):
             k2 = (k + 1) % n
@@ -435,7 +463,7 @@ def update_terrain(terrain, roads, s):
                 t = np.clip(((X - ax) * dx + (Y - ay) * dy) / l2, 0.0, 1.0)
             else:
                 t = np.zeros((i1 - i0, j1 - j0))
-            d = np.hypot(X - (ax + t * dx), Y - (ay + t * dy))
+            d = np.hypot(X - (ax + t * dx), Y - (ay + t * dy)) - flat_radius
             z = az + t * (bz - az)
 
             sub_d = best_d[i0:i1, j0:j1]
@@ -444,7 +472,7 @@ def update_terrain(terrain, roads, s):
             sub_d[closer] = d[closer]
             sub_z[closer] = z[closer]
 
-    t = np.clip((best_d - flat_radius) / blend, 0.0, 1.0)
+    t = np.clip(best_d / blend, 0.0, 1.0)
     w = t * t * (3.0 - 2.0 * t)
     base = (1.0 - w) * best_z
 
@@ -481,7 +509,7 @@ def update_start_line(roads, s):
 
     obj = bpy.data.objects.get(START_NAME)
     if obj is None:
-        half_len, half_w = 0.75, s.track_width / 2.0
+        half_len, half_w = 0.75, road_half_width(track, s)
         mesh = bpy.data.meshes.new("StartLineMesh")
         mesh.from_pydata(
             [(-half_len, -half_w, 0), (half_len, -half_w, 0),
@@ -493,9 +521,13 @@ def update_start_line(roads, s):
         obj = bpy.data.objects.new(START_NAME, mesh)
         track.users_collection[0].objects.link(obj)
 
+    half_w = road_half_width(track, s)
+    for v in obj.data.vertices:
+        v.co.y = math.copysign(half_w, v.co.y)
+
     mw = track.matrix_world
     p0, p1 = mw @ pts[0].co, mw @ pts[1].co
-    obj.location = (p0.x, p0.y, p0.z + s.track_thickness / 2.0 + 0.03)
+    obj.location = (p0.x, p0.y, p0.z + track.data.bevel_depth + 0.03)
     obj.rotation_euler = (0, 0, math.atan2(p1.y - p0.y, p1.x - p0.x))
 
 
@@ -517,9 +549,20 @@ def update_all(terrain, s=None):
 # ------------------------------------------------------------ apply settings --
 def apply_settings(terrain, s):
     """Push the panel values to the existing objects, then rebuild the road base."""
+    # Only touch Extrude / Bevel Depth if Width or Thickness was changed, so sizes
+    # edited by hand on a curve survive.
     for road in find_roads(terrain):
-        if road.data.get("road_gen"):
-            set_road_size(road.data, s)
+        curve = road.data
+        if not curve.get("road_gen"):
+            continue
+        half = road_half_width(road, s)
+        if "width" in _RESIZE:
+            half = s.track_width / 2.0
+        if "thickness" in _RESIZE:
+            curve.bevel_depth = s.track_thickness / 2.0
+        if _RESIZE:
+            curve.extrude = max(0.0, half - curve.bevel_depth)
+    _RESIZE.clear()
 
     mod = terrain.modifiers.get("Displace")
     if mod:
@@ -858,6 +901,7 @@ def _track_live_update(scene, depsgraph):
 def _on_load_post(_dummy):
     """Cached grid data belongs to the previous file; start clean."""
     _STATE.clear()
+    _RESIZE.clear()
     _LIVE.update(pending=False, apply=False, roads=set())
 
 

@@ -48,7 +48,7 @@ The terrain follows each road's **height**: raise or lower a point and the groun
 | --- | --- |
 | **Generate Track & Terrain** | Builds terrain and the track loop from scratch. Replaces everything in the `RaceTrack` collection (asks for confirmation). |
 | **Add Road Curve** | Adds a Bezier curve at the 3D cursor, parented to the terrain. |
-| **Apply Settings** | Runs automatically while Live update is on; the button does it by hand. Applies Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill height and Noise scale to the existing scene without regenerating. Road curves and their heights are kept. |
+| **Apply Settings** | Runs automatically while Live update is on; the button does it by hand. Applies Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill height and Noise scale to the existing scene without regenerating. Road curves and their heights are kept. A road's own Extrude / Bevel Depth is only overwritten if you changed Width / Thickness; the terrain follows each road's own size. |
 | **Update Terrain Now** | Rebuilds the road base manually. Use after unparenting or deleting a road. |
 | **Point spacing** | Distance in metres between curve points. Used when the loop is generated and by the Resample buttons. |
 | **Resample (Selected / All)** | Rebuilds the Bezier splines of those roads with evenly spaced points (same shape, auto handles). Replaces hand-tuned handles; `Ctrl+Z` undoes it. Leave Edit Mode first. |
