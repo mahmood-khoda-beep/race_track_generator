@@ -6,7 +6,7 @@ A Blender add-on that generates hilly terrain with a race-track loop, then keeps
 
 - **Procedural terrain**: a subdivided grid displaced by a Clouds texture.
 - **Race-track loop**: a closed, non-self-intersecting Bezier circuit swept into a flat road slab, with a start/finish line.
-- **Multiple roads**: any curve parented to the terrain becomes a road automatically (flat slab profile, level twist, asphalt material).
+- **Multiple roads**: any curve parented to the terrain becomes a road automatically (curve Extrude for width, Bevel Depth for thickness, 90° tilt to lie flat, asphalt material).
 - **Road base**: the terrain under every road is flattened to the road's height and eases back into the hills (Displace masked by a vertex group).
 - **Live updates**: edit a road in Edit Mode or move it, and the terrain rebuilds shortly after you stop.
 - **Point spacing**: resample roads to evenly spaced Bezier points.

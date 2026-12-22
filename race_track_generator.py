@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 1, 1),
+    "version": (1, 2, 0),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -15,7 +15,7 @@ Road generator add-on.
 
 What it builds:
   * Terrain:  a subdivided grid with a Displace modifier driven by a Clouds texture.
-  * "Track":  a closed Bezier loop swept into a flat road slab, parented to the terrain.
+  * "Track":  a closed Bezier loop extruded into a flat road, parented to the terrain.
   * Road base: terrain under every road is flattened to the road's height and eases
               back into the hills (Displace masked by a vertex group).
   * Start/finish line on the "Track" loop.
@@ -61,7 +61,7 @@ from mathutils.geometry import interpolate_bezier
 COLLECTION_NAME = "RaceTrack"
 TRACK_NAME = "Track"
 TERRAIN_NAME = "Terrain"
-PROFILE_NAME = "RoadProfile"
+PROFILE_NAME = "RoadProfile"  # only used to convert older scenes
 START_NAME = "StartLine"
 MASK_NAME = "TrackMask"
 
@@ -80,8 +80,7 @@ class RoadGenSettings(bpy.types.PropertyGroup):
                                    default=0.22, min=0.0, max=0.4)
 
     # Road
-    track_width: FloatProperty(name="Width", description="Road width (used when a road "
-                               "profile is created)", default=12.0, min=1.0, unit="LENGTH")
+    track_width: FloatProperty(name="Width", description="Road width", default=12.0, min=1.0, unit="LENGTH")
     track_thickness: FloatProperty(name="Thickness", default=0.4, min=0.01, unit="LENGTH")
     track_lift: FloatProperty(name="Lift", description="Road surface height above flattened ground",
                               default=0.15, min=0.0, unit="LENGTH")
@@ -230,39 +229,40 @@ def make_height_sampler(terrain, s):
 
 
 # --------------------------------------------------------------------- roads --
-def create_road_profile(coll, s):
-    """Flat rectangular cross-section swept along every road (top edge at y=0)."""
-    prof = bpy.data.curves.new("RoadProfileCurve", type="CURVE")
-    prof.dimensions = "2D"
-    hw = s.track_width / 2.0
-    pts = [(-hw, -s.track_thickness), (hw, -s.track_thickness), (hw, 0.0), (-hw, 0.0)]
-    spline = prof.splines.new("POLY")
-    spline.points.add(len(pts) - 1)
-    for p, (x, y) in zip(spline.points, pts):
-        p.co = (x, y, 0.0, 1.0)
-    spline.use_cyclic_u = True
-    obj = bpy.data.objects.new(PROFILE_NAME, prof)
-    coll.objects.link(obj)
-    obj.hide_render = True
-    obj.hide_set(True)
-    return obj
+def set_road_size(curve, s):
+    """Extrude gives the width and bevel depth the thickness (centred on the curve)."""
+    depth = s.track_thickness / 2.0
+    curve.bevel_depth = depth
+    curve.extrude = max(0.0, s.track_width / 2.0 - depth)
 
 
-def ensure_profile(coll, s):
-    return bpy.data.objects.get(PROFILE_NAME) or create_road_profile(coll, s)
-
-
-def ensure_road_setup(road, coll, s):
+def ensure_road_setup(road, s):
     """Turn a plain curve into a road. Curves with their own bevel/extrude are left alone."""
     curve = road.data
-    if curve.bevel_object is None and curve.bevel_depth == 0.0 and curve.extrude == 0.0:
-        curve.dimensions = "3D"
-        curve.twist_mode = "Z_UP"
-        curve.bevel_mode = "OBJECT"
-        curve.bevel_object = ensure_profile(coll, s)
-        curve.use_fill_caps = True
-        if not curve.materials:
-            curve.materials.append(make_material("AsphaltMat", (0.05, 0.05, 0.055), 0.6))
+    old_profile = curve.bevel_object
+    if old_profile is not None and old_profile.name.startswith(PROFILE_NAME):
+        curve.bevel_object = None  # road made by an older version: convert it
+        if not any(c.bevel_object == old_profile for c in bpy.data.curves):
+            data = old_profile.data
+            bpy.data.objects.remove(old_profile, do_unlink=True)
+            if data.users == 0:
+                bpy.data.curves.remove(data)
+    elif old_profile is not None or curve.bevel_depth != 0.0 or curve.extrude != 0.0:
+        return
+
+    curve.dimensions = "3D"
+    curve.twist_mode = "Z_UP"
+    curve.bevel_mode = "ROUND"
+    curve.bevel_resolution = 0
+    curve.use_fill_caps = True
+    set_road_size(curve, s)
+    # Extrude stands upright by default; a 90 degree tilt lays the road flat.
+    for spline in curve.splines:
+        for p in (spline.bezier_points if spline.type == "BEZIER" else spline.points):
+            p.tilt = math.radians(90.0)
+    curve["road_gen"] = True  # "Apply Settings" resizes curves marked like this
+    if not curve.materials:
+        curve.materials.append(make_material("AsphaltMat", (0.05, 0.05, 0.055), 0.6))
 
 
 def find_roads(terrain):
@@ -297,7 +297,7 @@ def create_track(coll, terrain, f, s):
     coll.objects.link(track)
     track.parent = terrain
     track.matrix_parent_inverse = terrain.matrix_world.inverted()
-    ensure_road_setup(track, coll, s)
+    ensure_road_setup(track, s)
     return track
 
 
@@ -472,7 +472,7 @@ def update_start_line(roads, s):
 
     mw = track.matrix_world
     p0, p1 = mw @ pts[0].co, mw @ pts[1].co
-    obj.location = (p0.x, p0.y, p0.z + 0.03)
+    obj.location = (p0.x, p0.y, p0.z + s.track_thickness / 2.0 + 0.03)
     obj.rotation_euler = (0, 0, math.atan2(p1.y - p0.y, p1.x - p0.x))
 
 
@@ -483,9 +483,8 @@ def update_all(terrain, s=None):
     """Set up any new roads, then rebuild the terrain and start line."""
     s = s or cfg()
     roads = find_roads(terrain)
-    coll = terrain.users_collection[0]
     for road in roads:
-        ensure_road_setup(road, coll, s)
+        ensure_road_setup(road, s)
     update_terrain(terrain, roads, s)
     update_start_line(roads, s)
     _LIVE["roads"] = {r.name for r in roads}
@@ -495,13 +494,9 @@ def update_all(terrain, s=None):
 # ------------------------------------------------------------ apply settings --
 def apply_settings(terrain, s):
     """Push the panel values to the existing objects, then rebuild the road base."""
-    profile = bpy.data.objects.get(PROFILE_NAME)
-    if profile:
-        hw, th = s.track_width / 2.0, s.track_thickness
-        corners = [(-hw, -th), (hw, -th), (hw, 0.0), (-hw, 0.0)]
-        for p, (x, y) in zip(profile.data.splines[0].points, corners):
-            p.co = (x, y, 0.0, 1.0)
-        profile.data.update_tag()
+    for road in find_roads(terrain):
+        if road.data.get("road_gen"):
+            set_road_size(road.data, s)
 
     mod = terrain.modifiers.get("Displace")
     if mod:
@@ -558,10 +553,12 @@ def resample_road(obj, spacing):
             t = (dist - cum[j]) / seg if seg > 1e-9 else 0.0
             positions.append(dense[j].lerp(dense[j + 1], t))
 
+        tilt = pts[0].tilt
         new = curve.splines.new("BEZIER")
         new.bezier_points.add(len(positions) - 1)
         for bp, p in zip(new.bezier_points, positions):
             bp.co = p
+            bp.tilt = tilt
             bp.handle_left_type = "AUTO"
             bp.handle_right_type = "AUTO"
         new.use_cyclic_u = cyclic
