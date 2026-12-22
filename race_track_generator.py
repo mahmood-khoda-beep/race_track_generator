@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -42,6 +42,10 @@ ROAD SIZE
   terrain follows them. Changing Width or Thickness in the panel overwrites them on
   all roads.
 
+EXPORT
+  "Export FBX" saves the visible terrain, roads and start line, with the hills and
+  road shapes converted to meshes. Your scene is not changed.
+
 POINT SPACING
   "Resample" buttons rebuild the Bezier splines of roads with evenly spaced points.
   Leave Edit Mode first.
@@ -60,7 +64,9 @@ import time
 import bpy
 import numpy as np
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty
+from bpy.props import (BoolProperty, FloatProperty, IntProperty, PointerProperty,
+                       StringProperty)
+from bpy_extras.io_utils import ExportHelper
 from mathutils import Vector
 from mathutils.geometry import interpolate_bezier
 
@@ -712,6 +718,58 @@ class ROAD_OT_apply_settings(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ROAD_OT_export_fbx(bpy.types.Operator, ExportHelper):
+    bl_idname = "road.export_fbx"
+    bl_label = "Export FBX"
+    bl_description = "Save the terrain, roads and start line as an FBX file"
+
+    filename_ext = ".fbx"
+    filter_glob: StringProperty(default="*.fbx", options={"HIDDEN"})
+
+    def execute(self, context):
+        terrain = bpy.data.objects.get(TERRAIN_NAME)
+        if terrain is None:
+            self.report({"ERROR"}, f'No "{TERRAIN_NAME}" object found')
+            return {"CANCELLED"}
+        if context.object and context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        # Don't export a stale terrain if an automatic update is still waiting.
+        if _LIVE["pending"]:
+            if bpy.app.timers.is_registered(_live_timer):
+                bpy.app.timers.unregister(_live_timer)
+            _LIVE["last"] = 0.0
+            _live_timer()
+
+        wanted = [terrain, *find_roads(terrain), bpy.data.objects.get(START_NAME)]
+        objects = [o for o in wanted if o and o.visible_get()]
+        if not objects:
+            self.report({"ERROR"}, "Nothing visible to export")
+            return {"CANCELLED"}
+
+        view_layer = context.view_layer
+        selected, active = list(context.selected_objects), view_layer.objects.active
+        try:
+            bpy.ops.object.select_all(action="DESELECT")
+            for obj in objects:
+                obj.select_set(True)
+            view_layer.objects.active = terrain
+            bpy.ops.export_scene.fbx(
+                filepath=self.filepath,
+                use_selection=True,
+                object_types={"MESH", "OTHER"},  # "OTHER" turns road curves into meshes
+                use_mesh_modifiers=True,         # bakes the Displace hills
+                apply_scale_options="FBX_SCALE_ALL",
+            )
+        finally:
+            bpy.ops.object.select_all(action="DESELECT")
+            for obj in selected:
+                obj.select_set(True)
+            view_layer.objects.active = active
+        self.report({"INFO"}, f"Exported {len(objects)} object(s) to {self.filepath}")
+        return {"FINISHED"}
+
+
 class ROAD_OT_add_road(bpy.types.Operator):
     bl_idname = "road.add_road"
     bl_label = "Add Road Curve"
@@ -783,6 +841,7 @@ class ROAD_PT_main(bpy.types.Panel):
 
         layout.operator("road.generate", icon="MESH_GRID")
         layout.operator("road.apply_settings", icon="CHECKMARK")
+        layout.operator("road.export_fbx", icon="EXPORT")
         layout.separator()
 
         col = layout.column(align=True)
@@ -919,6 +978,7 @@ _CLASSES = (
     ROAD_OT_generate,
     ROAD_OT_update_terrain,
     ROAD_OT_add_road,
+    ROAD_OT_export_fbx,
     ROAD_OT_apply_settings,
     ROAD_OT_resample_points,
     ROAD_PT_main,
