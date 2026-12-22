@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -29,6 +29,12 @@ MULTIPLE ROADS
 LIVE UPDATES
   Edit any road curve and, shortly after you stop, the terrain is rebuilt. Unparented
   or deleted a road? Press "Update Terrain Now".
+
+APPLY SETTINGS
+  "Apply Settings" pushes Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill
+  height and Noise scale to the existing scene without regenerating it, so your road
+  curves are kept (and keep their heights). Track Shape, Margin and Resolution still
+  need "Generate Track & Terrain".
 
 POINT SPACING
   "Resample" buttons rebuild the Bezier splines of roads with evenly spaced points.
@@ -482,6 +488,35 @@ def update_all(terrain, s=None):
     return len(roads)
 
 
+# ------------------------------------------------------------ apply settings --
+def apply_settings(terrain, s):
+    """Push the panel values to the existing objects, then rebuild the road base."""
+    profile = bpy.data.objects.get(PROFILE_NAME)
+    if profile:
+        hw, th = s.track_width / 2.0, s.track_thickness
+        corners = [(-hw, -th), (hw, -th), (hw, 0.0), (-hw, 0.0)]
+        for p, (x, y) in zip(profile.data.splines[0].points, corners):
+            p.co = (x, y, 0.0, 1.0)
+        profile.data.update_tag()
+
+    mod = terrain.modifiers.get("Displace")
+    if mod:
+        mod.strength = s.hill_height
+        if mod.texture:
+            mod.texture.noise_scale = s.noise_scale
+
+    # The start line is built to the road width, so remove it and let it be rebuilt.
+    line = bpy.data.objects.get(START_NAME)
+    if line:
+        mesh = line.data
+        bpy.data.objects.remove(line, do_unlink=True)
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+
+    _STATE.clear()  # the cache can be out of date after an undo
+    return update_all(terrain, s)
+
+
 # ---------------------------------------------------- point spacing (resample) --
 def resample_road(obj, spacing):
     """Rebuild every Bezier spline of a road with evenly spaced points."""
@@ -583,6 +618,25 @@ class ROAD_OT_update_terrain(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ROAD_OT_apply_settings(bpy.types.Operator):
+    bl_idname = "road.apply_settings"
+    bl_label = "Apply Settings"
+    bl_description = ("Apply road and hill settings to the existing track without "
+                      "regenerating it")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        terrain = bpy.data.objects.get(TERRAIN_NAME)
+        if terrain is None:
+            self.report({"ERROR"}, f'No "{TERRAIN_NAME}" object found')
+            return {"CANCELLED"}
+        if context.object and context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        count = apply_settings(terrain, cfg(context.scene))
+        self.report({"INFO"}, f"Applied settings to {count} road(s)")
+        return {"FINISHED"}
+
+
 class ROAD_OT_add_road(bpy.types.Operator):
     bl_idname = "road.add_road"
     bl_label = "Add Road Curve"
@@ -653,6 +707,7 @@ class ROAD_PT_main(bpy.types.Panel):
         s = cfg(context.scene)
 
         layout.operator("road.generate", icon="MESH_GRID")
+        layout.operator("road.apply_settings", icon="CHECKMARK")
         layout.separator()
 
         col = layout.column(align=True)
@@ -787,6 +842,7 @@ _CLASSES = (
     ROAD_OT_generate,
     ROAD_OT_update_terrain,
     ROAD_OT_add_road,
+    ROAD_OT_apply_settings,
     ROAD_OT_resample_points,
     ROAD_PT_main,
     ROAD_PT_track,

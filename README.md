@@ -48,6 +48,7 @@ The terrain follows each road's **height**: raise or lower a point and the groun
 | --- | --- |
 | **Generate Track & Terrain** | Builds terrain and the track loop from scratch. Replaces everything in the `RaceTrack` collection (asks for confirmation). |
 | **Add Road Curve** | Adds a Bezier curve at the 3D cursor, parented to the terrain. |
+| **Apply Settings** | Applies Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill height and Noise scale to the existing scene without regenerating. Road curves and their heights are kept. |
 | **Update Terrain Now** | Rebuilds the road base manually. Use after unparenting or deleting a road. |
 | **Point spacing** | Distance in metres between curve points. Used when the loop is generated and by the Resample buttons. |
 | **Resample (Selected / All)** | Rebuilds the Bezier splines of those roads with evenly spaced points (same shape, auto handles). Replaces hand-tuned handles; `Ctrl+Z` undoes it. Leave Edit Mode first. |
@@ -61,7 +62,7 @@ The terrain follows each road's **height**: raise or lower a point and the groun
 
 ## Notes and limitations
 
-- Road width is baked into the shared `RoadProfile` object when it is created. To change the width on an existing scene, delete `RoadProfile` and press **Update Terrain Now**, or regenerate.
+- To change the road width on an existing scene, set **Width** and press **Apply Settings**. Track Shape, Margin and Resolution still require regenerating.
 - Generating replaces the contents of the `RaceTrack` collection, including any roads you added to it.
 - The terrain must stay a square grid (the one the add-on creates) for flattening to work.
 - Lower **Resolution** values give smoother terrain but slower updates.
