@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -31,7 +31,8 @@ LIVE UPDATES
   or deleted a road? Press "Update Terrain Now".
 
 APPLY SETTINGS
-  "Apply Settings" pushes Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill
+  With Live update on, settings apply by themselves. "Apply Settings" does it by hand.
+  It pushes Width, Thickness, Lift, Shoulder, Blend, Sample step, Hill
   height and Noise scale to the existing scene without regenerating it, so your road
   curves are kept (and keep their heights). Track Shape, Margin and Resolution still
   need "Generate Track & Terrain".
@@ -67,6 +68,20 @@ MASK_NAME = "TrackMask"
 
 
 # ----------------------------------------------------------------- settings --
+def _schedule_update():
+    """(Re)start the quiet period; one timer serves road edits and setting changes."""
+    _LIVE["last"] = time.time()
+    if not _LIVE["pending"]:
+        _LIVE["pending"] = True
+        bpy.app.timers.register(_live_timer, first_interval=cfg().update_delay)
+
+
+def _setting_changed(self, context):
+    if self.live_update and bpy.data.objects.get(TERRAIN_NAME):
+        _LIVE["apply"] = True
+        _schedule_update()
+
+
 class RoadGenSettings(bpy.types.PropertyGroup):
     # Track shape
     seed: IntProperty(name="Seed", default=3, min=0)
@@ -80,10 +95,13 @@ class RoadGenSettings(bpy.types.PropertyGroup):
                                    default=0.22, min=0.0, max=0.4)
 
     # Road
-    track_width: FloatProperty(name="Width", description="Road width", default=12.0, min=1.0, unit="LENGTH")
-    track_thickness: FloatProperty(name="Thickness", default=0.4, min=0.01, unit="LENGTH")
+    track_width: FloatProperty(name="Width", description="Road width", default=12.0, min=1.0, unit="LENGTH",
+        update=_setting_changed)
+    track_thickness: FloatProperty(name="Thickness", default=0.4, min=0.01, unit="LENGTH",
+        update=_setting_changed)
     track_lift: FloatProperty(name="Lift", description="Road surface height above flattened ground",
-                              default=0.15, min=0.0, unit="LENGTH")
+                              default=0.15, min=0.0, unit="LENGTH",
+        update=_setting_changed)
     point_spacing: FloatProperty(name="Point spacing",
                                  description="Distance between curve points (used when generating "
                                              "the loop and by the Resample buttons)",
@@ -94,20 +112,25 @@ class RoadGenSettings(bpy.types.PropertyGroup):
                                   default=45.0, min=0.0, unit="LENGTH")
     terrain_res: FloatProperty(name="Resolution", description="Metres per terrain vertex "
                                "(smaller = smoother, slower)", default=1.0, min=0.25, unit="LENGTH")
-    hill_height: FloatProperty(name="Hill height", default=14.0, min=0.0, unit="LENGTH")
+    hill_height: FloatProperty(name="Hill height", default=14.0, min=0.0, unit="LENGTH",
+        update=_setting_changed)
     noise_scale: FloatProperty(name="Noise scale", description="Larger = broader hills",
-                               default=60.0, min=1.0)
+                               default=60.0, min=1.0,
+        update=_setting_changed)
 
     # Road base
     base_shoulder: FloatProperty(name="Shoulder", description="Flat ground beyond each road edge",
-                                 default=6.0, min=0.0, unit="LENGTH")
+                                 default=6.0, min=0.0, unit="LENGTH",
+        update=_setting_changed)
     base_blend: FloatProperty(name="Blend", description="Distance over which the base eases into the hills",
-                              default=25.0, min=0.1, unit="LENGTH")
+                              default=25.0, min=0.1, unit="LENGTH",
+        update=_setting_changed)
     sample_step: FloatProperty(name="Sample step", description="Metres between samples used to "
-                               "flatten the terrain", default=1.0, min=0.25, unit="LENGTH")
+                               "flatten the terrain", default=1.0, min=0.25, unit="LENGTH",
+        update=_setting_changed)
 
     # Live update
-    live_update: BoolProperty(name="Live update", description="Rebuild the terrain after road edits",
+    live_update: BoolProperty(name="Live update", description="Update automatically after road edits and setting changes",
                               default=True)
     update_delay: FloatProperty(name="Delay", description="Seconds of calm after an edit before updating",
                                 default=0.3, min=0.05, max=5.0)
@@ -476,7 +499,7 @@ def update_start_line(roads, s):
     obj.rotation_euler = (0, 0, math.atan2(p1.y - p0.y, p1.x - p0.x))
 
 
-_LIVE = {"last": 0.0, "pending": False, "roads": set()}
+_LIVE = {"last": 0.0, "pending": False, "apply": False, "busy": False, "roads": set()}
 
 
 def update_all(terrain, s=None):
@@ -791,11 +814,16 @@ def _live_timer():
         return delay
     _LIVE["pending"] = False
     terrain = bpy.data.objects.get(TERRAIN_NAME)
+    apply, _LIVE["apply"] = _LIVE["apply"], False
     if terrain is not None:
+        _LIVE["busy"] = True  # ignore the depsgraph updates our own changes cause
         try:
-            update_all(terrain, cfg(scene))
+            (apply_settings if apply else update_all)(terrain, cfg(scene))
+            bpy.context.view_layer.update()
         except Exception as exc:  # never let a bad edit break the viewport
             print("Road live update failed:", exc)
+        finally:
+            _LIVE["busy"] = False
     return None
 
 
@@ -805,7 +833,7 @@ def _is_road_object(obj, terrain):
 
 @persistent
 def _track_live_update(scene, depsgraph):
-    if not hasattr(scene, "road_gen") or not scene.road_gen.live_update:
+    if _LIVE["busy"] or not hasattr(scene, "road_gen") or not scene.road_gen.live_update:
         return
     terrain = bpy.data.objects.get(TERRAIN_NAME)
     if terrain is None:
@@ -822,10 +850,7 @@ def _track_live_update(scene, depsgraph):
         else:
             hit = False
         if hit:
-            _LIVE["last"] = time.time()
-            if not _LIVE["pending"]:
-                _LIVE["pending"] = True
-                bpy.app.timers.register(_live_timer, first_interval=scene.road_gen.update_delay)
+            _schedule_update()
             return
 
 
@@ -833,8 +858,7 @@ def _track_live_update(scene, depsgraph):
 def _on_load_post(_dummy):
     """Cached grid data belongs to the previous file; start clean."""
     _STATE.clear()
-    _LIVE["pending"] = False
-    _LIVE["roads"] = set()
+    _LIVE.update(pending=False, apply=False, roads=set())
 
 
 # ------------------------------------------------------------- registration --
@@ -875,7 +899,7 @@ def unregister():
     if bpy.app.timers.is_registered(_live_timer):
         bpy.app.timers.unregister(_live_timer)
     _STATE.clear()
-    _LIVE.update(pending=False, roads=set())
+    _LIVE.update(pending=False, apply=False, roads=set())
 
     if hasattr(bpy.types.Scene, "road_gen"):
         del bpy.types.Scene.road_gen
