@@ -31,6 +31,18 @@ The panel appears in the 3D viewport sidebar (press `N`) under the **Road** tab.
 2. Orbit around: you now have a hilly terrain with a track loop laid over it.
 3. Select the `Track` curve, enter Edit Mode, and move some points. The terrain follows after a short delay.
 
+## Do not scale the terrain or roads
+
+**Do not scale the `Terrain` or road objects** (with `S` or the Scale fields), and do not use **Apply > Scale** on them. Scaling also stretches the road widths and hills, so they no longer match the values in the panel.
+
+To change the size of the track, use **Radius** instead:
+
+1. Open the **Road** tab and expand **Track Shape**.
+2. Set **Radius**.
+3. Click **Generate Track & Terrain**.
+
+Generating replaces everything in the `RaceTrack` collection, including roads you added, so choose the radius before adding your own roads. For more ground around the track use **Margin** (under **Terrain**), and for wider roads use **Width** (under **Road**).
+
 ## Adding more roads
 
 Every **curve object parented to the terrain** is a road. Curves that are not parented to it are ignored.
