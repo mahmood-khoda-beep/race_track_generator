@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Race Track Generator",
     "author": "Mahmood Creates",
-    "version": (1, 3, 1),
+    "version": (1, 4, 0),
     "blender": (3, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Road",
     "description": "Generates hilly terrain with a race-track loop, supports multiple "
@@ -70,6 +70,7 @@ TERRAIN_NAME = "Terrain"
 PROFILE_NAME = "RoadProfile"  # only used to convert older scenes
 START_NAME = "StartLine"
 MASK_NAME = "TrackMask"
+MAX_TRACK_POINTS = 2000
 
 
 # ----------------------------------------------------------------- settings --
@@ -130,6 +131,9 @@ class RoadGenSettings(bpy.types.PropertyGroup):
                                   default=45.0, min=0.0, unit="LENGTH")
     terrain_res: FloatProperty(name="Resolution", description="Metres per terrain vertex "
                                "(smaller = smoother, slower)", default=1.0, min=0.25, unit="LENGTH")
+    terrain_max_cuts: IntProperty(name="Max grid", description="Most terrain vertices per side. "
+                                  "Large tracks get a coarser grid instead of freezing Blender",
+                                  default=1000, min=100, max=4000)
     hill_height: FloatProperty(name="Hill height", default=14.0, min=0.0, unit="LENGTH",
         update=_setting_changed)
     noise_scale: FloatProperty(name="Noise scale", description="Larger = broader hills",
@@ -224,7 +228,7 @@ def track_length(f, samples=2000):
 
 # ------------------------------------------------------------------- terrain --
 def create_terrain(coll, size, s):
-    cuts = max(16, int(size / s.terrain_res))
+    cuts = max(16, min(s.terrain_max_cuts, int(size / s.terrain_res)))
     bpy.ops.mesh.primitive_grid_add(
         x_subdivisions=cuts, y_subdivisions=cuts, size=size, location=(0, 0, 0)
     )
@@ -324,7 +328,8 @@ def create_track(coll, terrain, f, s):
     height = make_height_sampler(terrain, s)
     length = track_length(f)
 
-    n = max(16, int(length / max(0.5, s.point_spacing)))
+    # Very long loops get wider point spacing; thousands of points make editing crawl.
+    n = max(16, min(MAX_TRACK_POINTS, int(length / max(0.5, s.point_spacing))))
     m = n * 4
     dense = [f(math.tau * j / m) for j in range(m)]
     zs = smooth_cyclic([height(p.x, p.y) for p in dense], 4)
@@ -348,7 +353,7 @@ def create_track(coll, terrain, f, s):
     return track
 
 
-def sample_road(obj, mat, s):
+def sample_road(obj, mat, s, step):
     """Polylines (xs, ys, ground_z, cyclic) for every spline, in terrain-local space."""
     out = []
     for spline in obj.data.splines:
@@ -369,7 +374,7 @@ def sample_road(obj, mat, s):
                 p0, p1 = pts[i], pts[(i + 1) % n]
                 a, b = mat @ p0.co, mat @ p1.co
                 hr, hl = mat @ p0.handle_right, mat @ p1.handle_left
-                res = max(3, int((b - a).length / s.sample_step) + 1)
+                res = max(3, int((b - a).length / step) + 1)
                 for p in interpolate_bezier(a, hr, hl, b, res)[:-1]:
                     add(p)
             if not cyclic:
@@ -422,6 +427,8 @@ def _grid_info(terrain):
 def update_terrain(terrain, roads, s):
     """Level the terrain under all roads (see module docstring)."""
     info = _grid_info(terrain)
+    cell = max(info["step_x"], info["step_y"])
+    sample = max(s.sample_step, cell / 2.0)
     to_terrain = terrain.matrix_world.inverted()
 
     polylines = []
@@ -429,10 +436,10 @@ def update_terrain(terrain, roads, s):
         mat = to_terrain @ road.matrix_world
         # Object scale widens the road too (e.g. after applying the terrain's scale).
         scale = (mat.col[0].xyz.length + mat.col[1].xyz.length) / 2.0
-        flat_radius = road_half_width(road, s) * scale + s.base_shoulder
-        polylines.extend((flat_radius, line) for line in sample_road(road, mat, s))
+        flat_radius = road_half_width(road, s) * scale + max(s.base_shoulder, 1.5 * cell)
+        polylines.extend((flat_radius, line) for line in sample_road(road, mat, s, sample))
 
-    blend = max(1e-3, s.base_blend)
+    blend = max(1e-3, s.base_blend, 2.0 * cell)
     size, x0, y0 = info["N"], info["x0"], info["y0"]
     step_x, step_y = info["step_x"], info["step_y"]
     gx, gy = info["gx"], info["gy"]
@@ -484,13 +491,14 @@ def update_terrain(terrain, roads, s):
     mesh.update()
 
     group = terrain.vertex_groups.get(MASK_NAME) or terrain.vertex_groups.new(name=MASK_NAME)
-    w_v = w[ix, iy]
+    w_v = np.round(w[ix, iy] * 200.0) / 200.0  # 201 levels, so vertices share calls
     prev = info["w_prev"]
-    if prev is None:
-        group.add(list(range(len(w_v))), 1.0, "REPLACE")
-        prev = np.ones_like(w_v)
-    for i in np.nonzero(np.abs(w_v - prev) > 1e-3)[0]:
-        group.add([int(i)], float(w_v[i]), "REPLACE")
+    changed = np.arange(len(w_v)) if prev is None else np.nonzero(w_v != prev)[0]
+    if len(changed):
+        order = changed[np.argsort(w_v[changed], kind="stable")]
+        values, starts = np.unique(w_v[order], return_index=True)
+        for value, ids in zip(values, np.split(order, starts[1:])):
+            group.add(ids.tolist(), float(value), "REPLACE")
     info["w_prev"] = w_v.copy()
     mod = terrain.modifiers.get("Displace")
     if mod:
@@ -844,7 +852,7 @@ class ROAD_PT_terrain(bpy.types.Panel):
     def draw(self, context):
         s = cfg(context.scene)
         col = self.layout.column(align=True)
-        for name in ("terrain_margin", "terrain_res", "hill_height", "noise_scale"):
+        for name in ("terrain_margin", "terrain_res", "terrain_max_cuts", "hill_height", "noise_scale"):
             col.prop(s, name)
 
 
